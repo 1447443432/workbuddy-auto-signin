@@ -1045,6 +1045,7 @@ class BoundIdentityExecutionTests(AccountTestCase):
         self.assertEqual(seen, ["token-b"])
         rows = {row["account"]: row for row in emit.call_args.args[0]["accounts"]}
         self.assertEqual(rows["a"]["result"], "AUTH_ERROR")
+        self.assertEqual(rows["a"]["reason"], "UID_MISMATCH")
         self.assertEqual(rows["b"]["result"], "ALREADY")
         self.assertEqual(signin.find_account("a")["last_result"], "AUTH_ERROR")
 

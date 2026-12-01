@@ -389,7 +389,11 @@ python signin.py bind <名字> --force
 
 客户端升级可能改变私有接口或格式。先运行 `python signin.py doctor` 检查本地能力，再运行只读的 `python signin.py status` 验证服务端认证；`doctor` 成功不表示解密或服务端认证已验证。
 
-Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现客户端。未显式指定时，会离线探测候选运行时的原生接口，跳过不兼容版本；默认目录没有可用版本时继续检查注册表。探测不读取密钥、不联网。显式指定路径时不自动切换；若密钥不匹配，请指定凭据对应的客户端。注册表权限不足或条目失效会跳过；未登记的安装仍可用 `WORKBUDDY_EXE` 指定路径。注册表探测只读取信息，不修改注册表，也不执行卸载命令。已打开的终端和运行中的进程不会自动继承新设置的环境变量，需要在当前窗口设置或重新启动；重新安装定时任务可能覆盖手动调整的任务动作。
+Windows 默认从常见安装目录和注册表自动发现客户端。对采用 `versions` 目录的新版安装，脚本优先使用 `activation.record` 指定的 `versions/<版本>/WorkBuddy-app.exe`；记录缺失或指向的程序不存在时，使用目录中版本号最高的可用程序。自动发现会离线探测候选运行时的原生接口，跳过不兼容的安装。探测不读取密钥、不联网。
+
+需要手动指定时，可在 PowerShell 设置 `$env:WORKBUDDY_EXE` 为完整路径，然后运行 `python signin.py doctor`。指定 `WorkBuddy-app.exe` 会固定使用该文件；指定新版安装目录下的 `WorkBuddy.exe` 启动器时，仍会解析同一安装目录下的实际程序，随客户端升级选择新版本。清除该环境变量即可恢复自动发现。定时任务使用它启动时可见的环境变量，当前 PowerShell 的临时设置不会传给已经注册的任务。
+
+运行时识别失败时，静默任务会在 `signin.log` 中记录 `AUTH_ERROR` 和具体 `reason`。多账号汇总也会记录失败账号的原因。可结合下面的排查表和[问题记录](docs/issue-log.md)定位。
 
 签到流程：
 
@@ -414,7 +418,7 @@ Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现
 |---|---|
 | `WORKBUDDY_AUTH_FILE` | 自动探测失败时，手动指定凭据文件路径 |
 | `WORKBUDDY_ACCOUNTS_DIR` | 多账号清单与凭据副本的存放目录（默认脚本同目录的 `accounts/`）。目录里是本机登录凭据副本，建议放在只允许自己访问的位置 |
-| `WORKBUDDY_EXE` | 指定与加密凭据对应的客户端**可执行文件**；Windows 为 `WorkBuddy.exe`，macOS 为 `.app/Contents/MacOS/` 内实际可执行文件。路径错误时直接报告，不静默回退 |
+| `WORKBUDDY_EXE` | 可选，默认自动发现。Windows 可指定 `WorkBuddy-app.exe` 或安装目录下的 `WorkBuddy.exe`；macOS 指定 `.app/Contents/MacOS/` 内的实际可执行文件。路径错误时直接报错 |
 | `WORKBUDDY_SIGNIN_LOG` | `silent` 模式下日志文件路径（默认 `signin.log`） |
 | `WORKBUDDY_BUDGET_SECONDS` | 单次运行的网络请求时间预算。签到类命令默认 `420`（7 分钟）、上限 `540`；`silent-poll` / `silent-growth` 轮询默认 `180`、上限 `240`。**Windows 上须为正数且小于对应计划任务的 `ExecutionTimeLimit`**（macOS launchd 无此限制）。非法值、`≤0` 或超上限都会夹到安全值，并在输出里附 `config_warning` |
 | `WORKBUDDY_GROWTH_LOG_EMPTY` | 默认记录轮询空跑；设为 `0` 可省略空跑记录，设为 `1` 可记录 |

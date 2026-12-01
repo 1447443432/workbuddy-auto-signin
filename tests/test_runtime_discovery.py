@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -83,6 +84,34 @@ def entry(name="WorkBuddy 5.6.2", location=None, icon=None):
     if icon is not None:
         result["DisplayIcon"] = (icon, FakeRegistry.REG_SZ)
     return result
+
+
+class VersionedRuntimeTests(unittest.TestCase):
+    def test_auto_and_manual_resolve_versioned_launcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "WorkBuddy"
+            launcher = root / "WorkBuddy.exe"
+            active = root / "versions" / "5.12.9" / "WorkBuddy-app.exe"
+            newer = root / "versions" / "5.12.10" / "WorkBuddy-app.exe"
+            stub = root / "versions" / ".5.12.99.stub" / "WorkBuddy-app.exe"
+            for path in (active, newer, stub):
+                path.parent.mkdir(parents=True)
+                path.touch()
+            launcher.touch()
+            record = root / "activation.record"
+            record.write_bytes(b"WB-ACTIVATION-1\r\n4\r\nhealthy\r\n5.12.9\r\n-\r\n0\r\n")
+            with patch.object(sys, "platform", "win32"), patch.dict(os.environ, {
+                "LOCALAPPDATA": os.path.join(directory, "no-local-install"),
+                "ProgramFiles": directory, "WORKBUDDY_EXE": "",
+            }), patch("os.access", return_value=True), patch.object(signin, "_run_auth_helper") as helper:
+                self.assertEqual(signin.find_workbuddy_runtime(compatible=True), str(active))
+                helper.assert_called_once_with(str(active), {"operation": "probe"})
+                with patch.dict(os.environ, {"WORKBUDDY_EXE": str(launcher)}):
+                    self.assertEqual(signin.find_workbuddy_runtime(), str(active))
+                    record.unlink()
+                    self.assertEqual(signin.find_workbuddy_runtime(), str(newer))
+                with patch.dict(os.environ, {"WORKBUDDY_EXE": str(active)}):
+                    self.assertEqual(signin.find_workbuddy_runtime(), str(active))
 
 
 class RegistryDiscoveryTests(unittest.TestCase):

@@ -434,13 +434,43 @@ def _windows_registry_runtimes():
                 continue
 
 
+def _windows_runtime_path(path):
+    """Resolve a versioned Windows launcher to the installed Electron executable."""
+    if os.path.basename(path).casefold() != "workbuddy.exe":
+        return path
+    root = os.path.dirname(path)
+    versions = os.path.join(root, "versions")
+    try:
+        with open(os.path.join(root, "activation.record"), "rb") as record:
+            fields = record.read(4096).splitlines()
+        if len(fields) >= 4 and fields[0] == b"WB-ACTIVATION-1":
+            active = fields[3].decode("ascii")
+            if re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2,3}", active):
+                executable = os.path.join(versions, active, "WorkBuddy-app.exe")
+                if os.path.isfile(executable):
+                    return executable
+    except (OSError, UnicodeError):
+        pass
+
+    try:
+        installed = [name for name in os.listdir(versions)
+                     if re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2,3}", name)]
+    except OSError:
+        return path
+    for name in sorted(installed, key=lambda name: tuple(map(int, name.split("."))), reverse=True):
+        executable = os.path.join(versions, name, "WorkBuddy-app.exe")
+        if os.path.isfile(executable):
+            return executable
+    return path
+
+
 def find_workbuddy_runtime(compatible=False):
     override = os.environ.get("WORKBUDDY_EXE")
     if override:
         path = os.path.abspath(os.path.expanduser(override))
         if not os.path.isfile(path) or (os.name != "nt" and not os.access(path, os.X_OK)):
             raise AuthError("INVALID_RUNTIME_PATH")
-        return path
+        return _windows_runtime_path(path) if sys.platform == "win32" else path
     home = os.path.expanduser("~")
     candidates = []
     if sys.platform == "win32":
@@ -458,6 +488,8 @@ def find_workbuddy_runtime(compatible=False):
             if not path or not os.path.isfile(path) or (os.name != "nt" and not os.access(path, os.X_OK)):
                 continue
             path = os.path.abspath(path)
+            if sys.platform == "win32":
+                path = _windows_runtime_path(path)
             identity = os.path.normcase(path)
             if identity in seen:
                 continue
@@ -2731,6 +2763,8 @@ def _run_rotation(action, contexts, warnings):
         credits += as_int(out.get("credits_gained"), 0)
         row = {"account": label or "客户端当前登录", "result": out.get("result"),
                "code": code, "report": out.get("report")}
+        if out.get("reason"):
+            row["reason"] = out["reason"]
         if out.get("uid_hint"):
             row["uid"] = out["uid_hint"]
         results.append(row)
