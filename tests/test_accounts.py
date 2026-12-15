@@ -759,13 +759,59 @@ class RotationTests(AccountTestCase):
         old.write_text(json.dumps(credential(uid=UID_LIVE, token="token-old",
                                              expires_at=past)), encoding="utf-8")
         signin.bind_account("old", source=str(old))
-        with patch.object(signin, "run_daily", side_effect=self.fake_daily()):
-            code, emitted = self.run_action()
+        before = signin.find_account("old")["credential"]
+        future = (time.time() + 3600) * 1000
+        for current in (credential(uid=UID_A, expires_at=future),
+                        credential(uid=UID_LIVE, endpoint="https://other.example.com", expires_at=future),
+                        credential(uid=UID_LIVE, expires_at=past), credential(uid=UID_LIVE)):
+            with self.subTest(current=current["account"]["uid"], endpoint=current["auth"]["endpoint"]):
+                self.write_client(current)
+                with patch.object(signin, "run_daily") as daily:
+                    code, emitted = self.run_action(account="old")
+                daily.assert_not_called()
+                self.assertEqual(code, 1)
+                self.assertEqual(emitted[-1]["result"], "EXPIRED")
+                self.assertIn("bind old --force", emitted[-1]["report"])
+                self.assertEqual(signin.find_account("old")["credential"], before)
+
+    def test_expired_snapshot_renews_from_matching_live_credentials(self):
+        past = (time.time() - 3600) * 1000
+        future = (time.time() + 3600) * 1000
+        self.bind("old", credential(uid=UID_LIVE, token="token-old", expires_at=past))
+        previous = signin.find_account("old")
+        self.write_client(credential(uid=UID_LIVE, token="token-live", expires_at=future))
+        with patch.dict(os.environ, {"WORKBUDDY_GROWTH_LOG_EMPTY": "0"}), \
+                patch.object(signin, "run_daily", side_effect=self.fake_daily(result="ALREADY")):
+            code, emitted = self.run_action("silent-poll", account="old")
+        self.assertEqual(code, 0)
+        self.assertEqual([token for token, _ in self.calls], ["token-live"])
+        self.assertTrue(emitted[-1]["credential_refreshed"])
+        updated = signin.find_account("old")
+        self.assertEqual(updated["last_result"], "ALREADY")
+        self.assertNotEqual(updated["credential"], previous["credential"])
+        self.assertFalse(Path(signin.credential_path(previous)).exists())
+        self.assertEqual(Path(signin.credential_path(updated)).read_bytes(), self.client_file.read_bytes())
+
+    def test_expired_snapshot_renewal_preserves_concurrent_rebind(self):
+        past = (time.time() - 3600) * 1000
+        future = (time.time() + 3600) * 1000
+        self.bind("old", credential(uid=UID_LIVE, token="token-old", expires_at=past))
+        self.write_client(credential(uid=UID_LIVE, token="token-live", expires_at=future))
+        resolve = signin.resolve_session
+
+        def rebind_then_resolve(session):
+            self.bind("old", credential(uid=UID_A, token="token-manual", expires_at=future), force=True)
+            return resolve(session)
+
+        with patch.object(signin, "resolve_session", side_effect=rebind_then_resolve), \
+                patch.object(signin, "run_daily") as daily:
+            code, emitted = self.run_action(account="old")
+        daily.assert_not_called()
         self.assertEqual(code, 1)
-        self.assertEqual([token for token, _ in self.calls], ["token-a", "token-b"])
-        row = next(r for r in emitted[-1]["accounts"] if r["account"] == "old")
-        self.assertEqual(row["result"], "EXPIRED")
-        self.assertIn("bind old --force", row["report"])
+        self.assertEqual(emitted[-1]["result"], "ERROR")
+        current = signin.find_account("old")
+        self.assertEqual(current["uid"], UID_A)
+        self.assertEqual(Path(signin.credential_path(current)).read_bytes(), self.client_file.read_bytes())
 
     def test_missing_snapshot_is_reported_per_account(self):
         entry = signin.find_account("b")

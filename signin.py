@@ -42,8 +42,8 @@ WORKBUDDY_AUTH_FILE 指定。任何模式下都不会打印令牌，可安全分
 
 绑定了多个账号后，auto / silent / growth / silent-poll / silent-growth 会按"一个账号跑完
 再切下一个"的顺序依次处理全部账号，任一账号失败都不会中断其余账号。桌面端同一时间只能
-登录一个账号，所以每个账号的凭据是在 bind 时做的快照；要更新某个账号的凭据（重新登录后），
-再执行一次 bind <名字> --force。
+登录一个账号，所以每个账号的凭据是在 bind 时做的快照。到期后可用同一账号的有效客户端凭据
+自动更新，也可执行 bind <名字> --force 手动更新。
 """
 
 import base64
@@ -1103,6 +1103,12 @@ def bind_account(name, source=None, force=False):
                                        "或用 --from 指定凭据文件")
     if not os.path.isfile(path):
         raise AccountsError("NO_AUTH", "凭据文件不存在：%s" % path)
+    raw, session = _read_binding_credential(path)
+    _, out = _save_account_binding(name, raw, session, force=force)
+    return out
+
+
+def _read_binding_credential(path):
     try:
         raw = read_credential_bytes(path)
     except OSError as e:
@@ -1116,7 +1122,10 @@ def bind_account(name, source=None, force=False):
         raise AccountsError("ERROR", "这份凭据不能用来绑定账号：%s" % e) from None
     except (ValueError, UnicodeError):
         raise AccountsError("ERROR", "凭据文件不是合法 JSON：%s" % path) from None
+    return raw, session
 
+
+def _save_account_binding(name, raw, session, force=False, expected=None):
     uid = session["account"]["uid"]
     endpoint = ((session.get("auth") or {}).get("endpoint") or DEFAULT_ENDPOINT).rstrip("/")
     credential = _credential_filename(name)
@@ -1143,10 +1152,16 @@ def bind_account(name, source=None, force=False):
                 raise AccountsError("ERROR", "账号「%s」的凭据文件与新账号冲突，请先解绑它"
                                     % other["name"])
 
+        if expected is not None and (previous is None or any(
+                previous[field] != expected[field] for field in ("uid", "credential", "bound_at"))):
+            raise AccountsError("ERROR", "运行期间账号绑定已改变，请下次再试")
         entry = _account_entry({
             "name": name, "uid": uid, "endpoint": endpoint, "credential": credential,
             "bound_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "last_run_at": "", "last_result": "", "last_code": 0})
+        if expected is not None:
+            for field in ("bound_at", "last_run_at", "last_result", "last_code"):
+                entry[field] = previous[field]
         # 发布新版本的引用后才能删除旧快照；清单提交失败时旧引用/内容保持不变。
         try:
             _atomic_write(target, raw)
@@ -1192,7 +1207,30 @@ def bind_account(name, source=None, force=False):
     if cleanup_path:
         out.update(needs_attention=True, credential_cleanup_path=cleanup_path)
         out["report"] += "；绑定已更新，但旧凭据未能删除，请解除文件占用后删除：%s" % cleanup_path
-    return out
+    return entry, out
+
+
+def _renew_expired_snapshot(entry, expired_session):
+    path, _ = find_auth_file()
+    if not entry.get("uid") or not path:
+        return None
+    try:
+        raw, session = _read_binding_credential(path)
+    except AccountsError:
+        return None
+    auth = session["auth"]
+    endpoint = (auth.get("endpoint") or DEFAULT_ENDPOINT).rstrip("/")
+    previous_endpoint = (expired_session["auth"].get("endpoint") or DEFAULT_ENDPOINT).rstrip("/")
+    if (session["account"]["uid"] != entry["uid"] or endpoint != previous_endpoint
+            or (entry.get("endpoint") and endpoint != entry["endpoint"].rstrip("/"))
+            or not _expires_text(auth.get("expiresAt")) or _session_expired(session)):
+        return None
+
+    resolved = resolve_session(session)
+    updated, result = _save_account_binding(entry["name"], raw, session, force=True, expected=entry)
+    # Let the caller record the run against the new snapshot rather than the old one.
+    entry.update(updated)
+    return resolved, result
 
 
 def use_account(name):
@@ -2515,7 +2553,7 @@ def _help_output():
         "signin.py use <账号名>",
         "signin.py unbind <账号名>",
     ], "report": "绑定多个账号后，auto/silent/growth/轮询会依次跑完全部账号；"
-                 "每个账号的凭据在 bind 时快照，重新登录后执行 bind <名字> --force 更新"}
+                 "凭据到期后可用同一账号的有效客户端凭据自动更新，也可执行 bind <名字> --force"}
 
 
 def _parse_argv(argv):
@@ -2699,6 +2737,7 @@ def _run_one_account(action, auth_file, label=None, entry=None):
                    "report": "读取登录凭据失败（%s: %s），请重新登录 WorkBuddy 桌面端"
                              % (type(e).__name__, e)}, False, []
 
+    refresh_log = {}
     try:
         _validate_session(session)
         if entry and entry.get("uid") and session["account"]["uid"] != entry["uid"]:
@@ -2708,11 +2747,23 @@ def _run_one_account(action, auth_file, label=None, entry=None):
         # 过期预判只适用于绑定快照；客户端当前登录沿用原有服务端认证行为。
         expired = _session_expired(session) if entry else None
         if expired:
-            hint = ("signin.py bind %s --force" % label) if label else "bind --force"
-            return 1, {"result": "EXPIRED", "needs_attention": True,
-                       "report": "该账号的登录凭据已于 %s 过期，请重新登录该账号后执行 %s"
-                                 % (expired, hint)}, False, []
-        session = resolve_session(session)
+            try:
+                renewed = _renew_expired_snapshot(entry, session)
+            except (AccountsError, OSError):
+                return 1, {"result": "ERROR", "needs_attention": True,
+                           "report": "无法保存自动更新的凭据，请检查账号绑定和凭据目录"}, False, []
+            if renewed is None:
+                hint = ("signin.py bind %s --force" % label) if label else "bind --force"
+                return 1, {"result": "EXPIRED", "needs_attention": True,
+                           "report": "该账号的登录凭据已于 %s 过期，未找到同账号的有效桌面凭据。"
+                                     "请在桌面端登录该账号，或执行 %s 手动更新"
+                                     % (expired, hint)}, False, []
+            session, binding = renewed
+            refresh_log["credential_refreshed"] = True
+            if binding.get("credential_cleanup_path"):
+                refresh_log["credential_cleanup_path"] = binding["credential_cleanup_path"]
+        else:
+            session = resolve_session(session)
         headers = build_headers(session)
     except AuthError as e:
         return 1, e.output(), False, []
@@ -2722,7 +2773,11 @@ def _run_one_account(action, auth_file, label=None, entry=None):
     out_entry = {"uid_hint": _uid_hint(session["account"].get("uid"))} if label else {}
     code, out, quiet, steps = _dispatch(action, headers, endpoint)
     out = dict(out_entry, **out) if isinstance(out, dict) else out
-    return code, out, quiet, steps
+    if refresh_log:
+        out.update(refresh_log)
+        for step in steps:
+            step.update(refresh_log)
+    return code, out, quiet and not refresh_log, steps
 
 
 def _run_rotation(action, contexts, warnings):
@@ -2765,6 +2820,9 @@ def _run_rotation(action, contexts, warnings):
                "code": code, "report": out.get("report")}
         if out.get("reason"):
             row["reason"] = out["reason"]
+        for field in ("credential_refreshed", "credential_cleanup_path"):
+            if field in out:
+                row[field] = out[field]
         if out.get("uid_hint"):
             row["uid"] = out["uid_hint"]
         results.append(row)

@@ -349,9 +349,11 @@ python signin.py accounts
 
 `silent`、`silent-poll` 和 `silent-growth` 默认每轮写日志。设置 `WORKBUDDY_GROWTH_LOG_EMPTY=0` 可省略所有账号均无可领取事项的轮询空跑；失败、领取或推迟账号仍会记录。
 
-### 凭据过期与重新绑定
+### 凭据过期与自动更新
 
-快照里的令牌和客户端登录时一样有有效期（通常接近一年）。凭据过期、或客户端重新登录后快照失效时，脚本会直接返回 `EXPIRED` / `AUTH_REJECTED`，并提示是哪个账号需要重新绑定：
+绑定的凭据到期后，下次签到或轮询会尝试从桌面端当前登录的凭据更新快照。只有账号 UID、服务地址都匹配，且新凭据的有效期尚未到期时才会更新。更新后继续本次任务，结果会带 `credential_refreshed: true`，即使本轮没有新领取事项也会记录。
+
+如果桌面端登录的是其他账号、凭据也过期，或脚本未找到有效凭据，则仍返回 `EXPIRED`。在桌面端登录对应账号后，下次任务可自动更新，也可以手动立即更新。服务端返回 `AUTH_REJECTED` 时，请先检查登录状态，必要时手动重新绑定。
 
 ```bash
 # 在桌面端重新登录那个账号，然后
@@ -459,7 +461,7 @@ Windows 默认从常见安装目录和注册表自动发现客户端。对采用
 | `signin.log` 里查不到轮询记录 | 检查任务是否运行、日志路径和写入权限；若设置了 `WORKBUDDY_GROWTH_LOG_EMPTY=0`，空跑不会记录 |
 | 轮询任务一直显示「今日旅行名额已用完」 | 服务端每日只放行一次派出，当天已派过就会这样，属正常。第二天自动恢复 |
 | 调试原始返回 | `python signin.py status` 或 `python signin.py all` |
-| `EXPIRED` / 多账号里某个账号 `AUTH_REJECTED` | 该账号的凭据快照已过期或被服务端拒绝：重新登录它，再 `python signin.py bind <名字> --force` |
+| `EXPIRED` | 找不到同账号、同服务地址的有效桌面凭据。登录该账号后下次运行会尝试自动更新，也可执行 `python signin.py bind <名字> --force` |
 | `DEFERRED` / 多账号提示留到下一轮 | 时间预算不够再跑一个账号，属正常保护；账号数多时调大 `WORKBUDDY_BUDGET_SECONDS`（须小于计划任务时限） |
 | `MISSING` / 凭据副本丢失 | `accounts/` 里的快照被删了：重新登录该账号后 `python signin.py bind <名字> --force` |
 
